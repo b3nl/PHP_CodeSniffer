@@ -6,22 +6,29 @@ namespace BestIt\Sniffs\Formatting;
 
 use BestIt\CodeSniffer\CodeError;
 use BestIt\CodeSniffer\CodeWarning;
-use BestIt\CodeSniffer\Helper\TokenHelper;
+use BestIt\CodeSniffer\Helper\ImportStatement;
 use BestIt\CodeSniffer\Helper\UseStatementHelper;
 use BestIt\Sniffs\AbstractSniff;
 use SlevomatCodingStandard\Helpers\NamespaceHelper;
 use SlevomatCodingStandard\Helpers\UseStatement;
 
+use function array_map;
+use function count;
 use function end;
+use function explode;
+use function implode;
+use function min;
 use function reset;
 use function strcasecmp;
-use function uasort;
+use function usort;
 
 use const T_OPEN_TAG;
-use const T_SEMICOLON;
 
 /**
  * Checks if the use statements are sorted alphabetically by PSR-12 Standard.
+ *
+ * Group use statements are sorted like Pint's ordered_imports does (by their prefix and body) and are moved as they
+ * are written.
  *
  * @author blange <bjoern.lange@bestit-online.de>
  * @package BestIt\Sniffs\Formatting
@@ -34,11 +41,11 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
     public const CODE_INCORRECT_ORDER = 'IncorrectlyOrderedUses';
 
     /**
-     * The found use statements.
+     * The found import statements in file order.
      *
-     * @var UseStatement[]
+     * @var ImportStatement[]
      */
-    private array $useStatements;
+    private array $importStatements;
 
     /**
      * Returns true if we have use statements.
@@ -47,27 +54,27 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
      */
     protected function areRequirementsMet(): bool
     {
-        return (bool) $this->useStatements = UseStatementHelper::getUseStatementsForPointer(
+        return (bool) $this->importStatements = UseStatementHelper::getImportStatements(
             $this->getFile(),
             $this->getStackPos(),
         );
     }
 
     /**
-     * Will removing a compare marker for the given use statements.
+     * Will removing a compare marker for the given import statements.
      *
-     * @param UseStatement $prevStatement
-     * @param UseStatement $nextStatement
+     * @param ImportStatement $prevStatement
+     * @param ImportStatement $nextStatement
      *
      * @return int 1 <=> -1 To move statements in a direction.
      */
-    private function compareUseStatements(UseStatement $prevStatement, UseStatement $nextStatement): int
+    private function compareImportStatements(ImportStatement $prevStatement, ImportStatement $nextStatement): int
     {
         $callbacks = [
-            'compareUseStatementsByType',
-            'compareUseStatementsByContent',
+            'compareImportStatementsByType',
+            'compareImportStatementsByContent',
             // This will return something in any case!
-            'compareUseStatementsByNamespaceCount',
+            'compareImportStatementsByNamespaceCount',
         ];
 
         foreach ($callbacks as $callback) {
@@ -80,21 +87,23 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
     }
 
     /**
-     * Compares the given use statements by their string content.
+     * Compares the given import statements by their sort key, part by part.
      *
      * @SuppressWarnings(PHPMD.UnusedPrivateMethod)
      *
-     * @param UseStatement $prevStatement
-     * @param UseStatement $nextStatement
+     * @param ImportStatement $prevStatement
+     * @param ImportStatement $nextStatement
      *
      * @return int|null 1 <=> -1 To move statements in a direction.
      */
-    private function compareUseStatementsByContent(UseStatement $prevStatement, UseStatement $nextStatement): ?int
-    {
+    private function compareImportStatementsByContent(
+        ImportStatement $prevStatement,
+        ImportStatement $nextStatement,
+    ): ?int {
         $compareByContent = null;
 
-        $prevParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $prevStatement->getFullyQualifiedTypeName());
-        $nextParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $nextStatement->getFullyQualifiedTypeName());
+        $prevParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $prevStatement->getSortKey());
+        $nextParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $nextStatement->getSortKey());
 
         $minPartsCount = min(count($prevParts), count($nextParts));
 
@@ -115,17 +124,17 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
      *
      * @SuppressWarnings(PHPMD.UnusedPrivateMethod)
      *
-     * @param UseStatement $prevStatement
-     * @param UseStatement $nextStatement
+     * @param ImportStatement $prevStatement
+     * @param ImportStatement $nextStatement
      *
      * @return int 1 <=> -1 To move statements in a direction.
      */
-    private function compareUseStatementsByNamespaceCount(
-        UseStatement $prevStatement,
-        UseStatement $nextStatement,
+    private function compareImportStatementsByNamespaceCount(
+        ImportStatement $prevStatement,
+        ImportStatement $nextStatement,
     ): int {
-        $aNameParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $prevStatement->getFullyQualifiedTypeName());
-        $bNameParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $nextStatement->getFullyQualifiedTypeName());
+        $aNameParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $prevStatement->getSortKey());
+        $bNameParts = explode(NamespaceHelper::NAMESPACE_SEPARATOR, $nextStatement->getSortKey());
 
         return count($aNameParts) <=> count($bNameParts);
     }
@@ -135,32 +144,32 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
      *
      * @SuppressWarnings(PHPMD.UnusedPrivateMethod)
      *
-     * @param UseStatement $prevStatement
-     * @param UseStatement $nextStatement
+     * @param ImportStatement $prevStatement
+     * @param ImportStatement $nextStatement
      *
      * @return int|null 1 <=> -1 To move statements in a direction.
      */
-    private function compareUseStatementsByType(UseStatement $prevStatement, UseStatement $nextStatement): ?int
-    {
+    private function compareImportStatementsByType(
+        ImportStatement $prevStatement,
+        ImportStatement $nextStatement,
+    ): ?int {
         $comparedByType = null;
 
-        if (!$prevStatement->hasSameType($nextStatement)) {
+        if ($prevStatement->getType() !== $nextStatement->getType()) {
             $order = [
                 UseStatement::TYPE_CLASS => 1,
                 UseStatement::TYPE_FUNCTION => 2,
                 UseStatement::TYPE_CONSTANT => 3,
             ];
 
-            $file = $this->getFile();
-            $comparedByType = $order[UseStatementHelper::getType($file, $prevStatement)] <=>
-                $order[UseStatementHelper::getType($file, $nextStatement)];
+            $comparedByType = $order[$prevStatement->getType()] <=> $order[$nextStatement->getType()];
         }
 
         return $comparedByType;
     }
 
     /**
-     * Sorts the uses correctly and saves them in the file.
+     * Sorts the statements and writes them back in place of the old block, each as it was written.
      *
      * @param CodeWarning $error
      *
@@ -171,58 +180,34 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
         // Satisfy phpmd
         unset($error);
 
-        $firstUseStatement = reset($this->useStatements);
-
         $file = $this->getFile();
+        $firstUsePointer = reset($this->importStatements)->getUsePointer();
 
         $file->fixer->beginChangeset();
 
-        $this->removeOldUseStatements($firstUseStatement);
+        $this->removeOldImportStatements($firstUsePointer);
 
-        $file->fixer->addContent(
-            $firstUseStatement->getPointer(),
-            $this->getNewUseStatements(),
-        );
+        $file->fixer->addContent($firstUsePointer, $this->getNewImportStatements());
 
         $file->fixer->endChangeset();
     }
 
     /**
-     * Returns the new statements as a string for fixing.
+     * Returns the sorted statements as a string for fixing.
      *
      * @return string
      */
-    private function getNewUseStatements(): string
+    private function getNewImportStatements(): string
     {
-        $this->sortUseStatements();
+        $importStatements = $this->importStatements;
 
-        $file = $this->getFile();
+        usort($importStatements, $this->compareImportStatements(...));
 
         return implode(
-            $file->eolChar,
+            $this->getFile()->eolChar,
             array_map(
-                function (UseStatement $useStatement) use ($file): string {
-                    $unqualifiedName = NamespaceHelper::getUnqualifiedNameFromFullyQualifiedName(
-                        $useStatement->getFullyQualifiedTypeName(),
-                    );
-
-                    $useTypeName = UseStatementHelper::getTypeName($file, $useStatement);
-                    $useTypeFormatted = $useTypeName ? sprintf('%s ', $useTypeName) : '';
-
-                    return ($unqualifiedName === $useStatement->getNameAsReferencedInFile())
-                        ? sprintf(
-                            'use %s%s;',
-                            $useTypeFormatted,
-                            $useStatement->getFullyQualifiedTypeName(),
-                        )
-                        : sprintf(
-                            'use %s%s as %s;',
-                            $useTypeFormatted,
-                            $useStatement->getFullyQualifiedTypeName(),
-                            $useStatement->getNameAsReferencedInFile(),
-                        );
-                },
-                $this->useStatements,
+                static fn (ImportStatement $importStatement): string => $importStatement->getContent(),
+                $importStatements,
             ),
         );
     }
@@ -238,22 +223,22 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
     {
         $prevStatement = null;
 
-        foreach ($this->useStatements as $useStatement) {
-            if ($prevStatement && ($this->compareUseStatements($prevStatement, $useStatement) > 0)) {
+        foreach ($this->importStatements as $importStatement) {
+            if ($prevStatement && ($this->compareImportStatements($prevStatement, $importStatement) > 0)) {
                 $exception = new CodeError(
                     static::CODE_INCORRECT_ORDER,
                     'Use statements should be sorted alphabetically. The first wrong one is %s.',
-                    $useStatement->getPointer(),
+                    $importStatement->getUsePointer(),
                 );
 
                 $exception
-                    ->setPayload([$useStatement->getFullyQualifiedTypeName()])
+                    ->setPayload([$importStatement->getSortKey()])
                     ->isFixable(true);
 
                 throw $exception;
             }
 
-            $prevStatement = $useStatement;
+            $prevStatement = $importStatement;
         }
     }
 
@@ -279,32 +264,19 @@ class AlphabeticallySortedUsesSniff extends AbstractSniff
     }
 
     /**
-     * Removes the lines of the old statements.
+     * Removes the old statements and everything between them.
      *
-     * @param UseStatement $firstUseStatement
+     * @param int $firstUsePointer
      *
      * @return void
      */
-    private function removeOldUseStatements(UseStatement $firstUseStatement): void
+    private function removeOldImportStatements(int $firstUsePointer): void
     {
         $file = $this->getFile();
-        $lastUseStatement = end($this->useStatements);
-        $lastSemicolonPointer = TokenHelper::findNext($file, T_SEMICOLON, $lastUseStatement->getPointer());
+        $lastSemicolonPointer = end($this->importStatements)->getSemicolonPointer();
 
-        for ($i = $firstUseStatement->getPointer(); $i <= $lastSemicolonPointer; $i++) {
+        for ($i = $firstUsePointer; $i <= $lastSemicolonPointer; $i++) {
             $file->fixer->replaceToken($i, '');
         }
-    }
-
-    /**
-     * Saves the use-property by the compare function.
-     *
-     * @return void
-     */
-    private function sortUseStatements(): void
-    {
-        uasort($this->useStatements, function (UseStatement $prevStatement, UseStatement $nextStatement) {
-            return $this->compareUseStatements($prevStatement, $nextStatement);
-        });
     }
 }
