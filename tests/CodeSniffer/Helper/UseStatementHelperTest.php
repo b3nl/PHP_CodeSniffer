@@ -10,7 +10,13 @@ use PHPUnit\Framework\TestCase;
 use SlevomatCodingStandard\Helpers\UseStatement;
 use SlevomatCodingStandard\Helpers\UseStatementHelper as BaseHelper;
 
+use function array_map;
 use function mt_rand;
+
+use const DIRECTORY_SEPARATOR;
+use const T_OPEN_TAG;
+use const T_SEMICOLON;
+use const T_USE;
 
 /**
  * Tests UseStatementHelper.
@@ -20,6 +26,41 @@ use function mt_rand;
  */
 class UseStatementHelperTest extends TestCase
 {
+    use FileHelperTrait;
+
+    /**
+     * Returns the import statements of the given fixture after the given pointer.
+     *
+     * @param string $fixture
+     * @param int $startPointer
+     *
+     * @return ImportStatement[]
+     */
+    private function getImportStatementsOfFixture(string $fixture, int $startPointer = 0): array
+    {
+        $this->file = $this->getFile(
+            __DIR__ . DIRECTORY_SEPARATOR . 'Fixtures/UseStatementHelper' . DIRECTORY_SEPARATOR . $fixture,
+        );
+
+        return UseStatementHelper::getImportStatements($this->file, $startPointer);
+    }
+
+    /**
+     * Returns the sort keys of the import statements of the given fixture after the given pointer.
+     *
+     * @param string $fixture
+     * @param int $startPointer
+     *
+     * @return string[]
+     */
+    private function getSortKeysOfFixture(string $fixture, int $startPointer = 0): array
+    {
+        return array_map(
+            static fn (ImportStatement $statement): string => $statement->getSortKey(),
+            $this->getImportStatementsOfFixture($fixture, $startPointer),
+        );
+    }
+
     /**
      * Returns values to check the type getters.
      *
@@ -41,6 +82,125 @@ class UseStatementHelperTest extends TestCase
             UseStatement::TYPE_CLASS => [UseStatement::TYPE_CLASS],
             UseStatement::TYPE_FUNCTION => [UseStatement::TYPE_FUNCTION],
         ];
+    }
+
+    /**
+     * Checks that a statement written after the start pointer is collected only.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsAfterTheStartPointer(): void
+    {
+        $firstStatement = $this->getImportStatementsOfFixture('ImportStatements.php')[0];
+
+        static::assertSame(
+            [
+                'App\\Repositories\\WebhookRepository',
+                'Illuminate\\Support\\collect, now}',
+                'PHP_EOL',
+                'App\\Support\\ First}',
+            ],
+            array_map(
+                static fn (ImportStatement $statement): string => $statement->getSortKey(),
+                $this->getImportStatementsOfFixture('ImportStatements.php', $firstStatement->getSemicolonPointer()),
+            ),
+        );
+    }
+
+    /**
+     * Checks that the statements keep their text and point to their use keyword and semicolon.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsKeepsTheWrittenStatements(): void
+    {
+        $statements = $this->getImportStatementsOfFixture('ImportStatements.php');
+        $tokens = $this->file->getTokens();
+
+        static::assertSame(
+            [
+                'use \\App\\Models\\{Monitor, Webhook};',
+                'use App\\Repositories\\WebhookRepository as Repository;',
+                'use FUNCTION Illuminate\\Support\\{collect, now};',
+                'use const PHP_EOL, E_ALL;',
+                'use App\\Support\\ {First};',
+            ],
+            array_map(static fn (ImportStatement $statement): string => $statement->getContent(), $statements),
+        );
+
+        foreach ($statements as $statement) {
+            static::assertSame(T_USE, $tokens[$statement->getUsePointer()]['code']);
+            static::assertSame(T_SEMICOLON, $tokens[$statement->getSemicolonPointer()]['code']);
+        }
+    }
+
+    /**
+     * Checks the kinds and sort keys (a group without its "{") without trait, closure and later namespace uses.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsKindsAndSortKeys(): void
+    {
+        static::assertSame(
+            [
+                [UseStatement::TYPE_CLASS, 'App\\Models\\Monitor, Webhook}'],
+                [UseStatement::TYPE_CLASS, 'App\\Repositories\\WebhookRepository'],
+                [UseStatement::TYPE_FUNCTION, 'Illuminate\\Support\\collect, now}'],
+                [UseStatement::TYPE_CONSTANT, 'PHP_EOL'],
+                [UseStatement::TYPE_CLASS, 'App\\Support\\ First}'],
+            ],
+            array_map(
+                static fn (ImportStatement $statement): array => [$statement->getType(), $statement->getSortKey()],
+                $this->getImportStatementsOfFixture('ImportStatements.php'),
+            ),
+        );
+    }
+
+    /**
+     * Checks that trait and closure uses before the imports are skipped.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsSkipsTraitAndClosureUses(): void
+    {
+        static::assertSame(
+            ['B\\Second', 'A\\First'],
+            $this->getSortKeysOfFixture('ImportsAfterTraitAndClosureUses.php'),
+        );
+    }
+
+    /**
+     * Checks that a statement without its semicolon (a file being typed) ends the block instead of failing.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsStopsAtAnUnterminatedStatement(): void
+    {
+        static::assertSame(['B\\Second'], $this->getSortKeysOfFixture('UnterminatedImport.php'));
+    }
+
+    /**
+     * Checks that the block ends before code between two imports, so the fixer never removes that code.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsStopsAtCode(): void
+    {
+        static::assertSame(['B\\Second'], $this->getSortKeysOfFixture('CodeBetweenImports.php'));
+    }
+
+    /**
+     * Checks that an open tag before any import ends the search, and that the imports after it belong to that tag.
+     *
+     * @return void
+     */
+    public function testGetImportStatementsStopsAtTheNextOpenTag(): void
+    {
+        static::assertSame([], $this->getSortKeysOfFixture('TwoOpenTags.php'));
+        static::assertSame(
+            ['A\\First'],
+            $this->getSortKeysOfFixture('TwoOpenTags.php', TokenHelper::findNext($this->file, T_OPEN_TAG, 1)),
+        );
     }
 
     /**
